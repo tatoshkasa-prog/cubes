@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Цветные кубы</title>
+<style>
+body{margin:0;background:#11131f;color:#eceefa;font:16px/1.5 system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:20px 16px}
+h1{margin:0}h2{font-size:18px;margin-top:28px}.mut{color:#9ca1c0}
+#cubes{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:12px}
+.cube{background:none;border:2px solid transparent;border-radius:12px;padding:14px 4px 8px;color:inherit;font:inherit;cursor:pointer;overflow-wrap:anywhere}
+.cube.on{border-color:#8c90ff;background:#1b1e30}
+.box{width:54px;height:54px;margin:0 auto 8px;border-radius:6px;box-shadow:inset -10px -10px 0 #0004,inset 7px 7px 0 #fff3}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+input,select,button.b{font:inherit;padding:9px 12px;border-radius:8px;border:1px solid #31354f;background:#1b1e30;color:inherit;min-width:0}
+input[type=color]{width:50px;height:44px;padding:2px}
+button.b{cursor:pointer}button:disabled{opacity:.5}
+#admin{border:1px solid #31354f;border-radius:12px;padding:12px;margin-top:24px}
+</style>
+</head>
+<body>
+<main>
+<h1>Цветные кубы</h1>
+<div class="mut">Игровые монеты, бесплатно. Настоящих денег нет.</div>
+<h2 id="round">Загрузка…</h2>
+<div class="row"><input id="nick" maxlength="20" placeholder="Ваше имя"><button class="b" id="saveNick">Сохранить имя</button><b id="bal"></b></div>
+<div id="cubes" style="margin-top:14px"></div>
+<div class="row"><input id="amt" type="number" min="1" value="100" style="width:110px"><button class="b" id="bet" disabled>Поставить</button><span id="mine" class="mut"></span></div>
+<div id="msg" class="mut" role="status"></div>
+<h2>Добавить свой цвет</h2>
+<div class="row"><input id="cname" maxlength="20" placeholder="Название"><input id="hex" type="color" value="#ff8a00"><button class="b" id="add">Добавить</button></div>
+<section id="admin" hidden>
+<b>Панель ведущего</b>
+<div class="row"><button class="b" id="lock"></button><select id="win"></select><button class="b" id="settle">Объявить победителя</button><button class="b" id="del">Удалить цвет</button></div>
+<div class="row"><select id="who"></select><input id="give" type="number" min="1" value="500" style="width:110px"><button class="b" id="grant">Дать монеты</button></div>
+</section>
+<h2>Ставки</h2><div id="bets"></div>
+<h2>Кто выигрывал</h2><div id="hist"></div>
+<p><button class="b" id="login">Войти как ведущий</button></p>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// ↓↓↓ ВСТАВЬТЕ СЮДА НАСТРОЙКИ ИЗ FIREBASE ↓↓↓
+const firebaseConfig = {
+  apiKey: "ВСТАВИТЬ",
+  authDomain: "ВСТАВИТЬ",
+  databaseURL: "ВСТАВИТЬ",
+  projectId: "ВСТАВИТЬ",
+  appId: "ВСТАВИТЬ"
+};
+// ↑↑↑
+const ADMIN = "tatoshkasa@gmail.com";
+const $ = id => document.getElementById(id);
+const say = t => $("msg").textContent = t;
+const BASE = {red:{name:"Красный",hex:"#e5383b"},blue:{name:"Синий",hex:"#2f6bff"},green:{name:"Зелёный",hex:"#1fa862"},yellow:{name:"Жёлтый",hex:"#f2b705"}};
+let data = {}, me = null, sel = null, db;
+
+const game = () => data.game || {};
+const round = () => game().round || 1;
+const coins = u => (data.coins && u in data.coins) ? data.coins[u] : 1000;
+const colors = () => Object.entries({...BASE, ...data.colors}).filter(([id]) => !(game().hidden || {})[id]);
+const bets = () => Object.entries(data.bets || {}).filter(([, b]) => b.round === round());
+const nick = u => (data.players && data.players[u] && data.players[u].name) || "Игрок " + u.slice(-4);
+const isAdmin = () => !!me && me.email === ADMIN;
+
+function line(text){const d = document.createElement("div"); d.textContent = text; return d;}
+function fill(select, pairs){const v = select.value; select.replaceChildren(...pairs.map(([id, t]) => new Option(t, id))); if (pairs.some(p => p[0] === v)) select.value = v;}
+
+function render(){
+  if (!me) return;
+  const cs = colors(), list = bets(), locked = !!game().locked;
+  const colorName = id => (cs.find(c => c[0] === id) || [0, {name:"?"}])[1].name;
+  $("round").textContent = "Раунд " + round() + (locked ? ": ставки закрыты" : ": выберите цвет");
+  $("bal").textContent = coins(me.uid) + " монет";
+  if (document.activeElement !== $("nick") && data.players && data.players[me.uid]) $("nick").value = data.players[me.uid].name;
+  $("cubes").replaceChildren(...cs.map(([id, c]) => {
+    const b = document.createElement("button"), x = document.createElement("div");
+    b.className = "cube" + (id === sel ? " on" : ""); x.className = "box"; x.style.background = c.hex;
+    b.append(x, c.name); b.onclick = () => {sel = id; render();};
+    return b;
+  }));
+  const mine = list.find(([u]) => u === me.uid);
+  $("mine").textContent = mine ? "Ваша ставка: " + mine[1].amount + " на «" + colorName(mine[1].color) + "»" : "Выигрыш ×2";
+  $("bet").disabled = locked || !cs.some(c => c[0] === sel);
+  $("bets").replaceChildren(...list.map(([u, b]) => line(nick(u) + ": " + b.amount + " на «" + colorName(b.color) + "»")));
+  $("hist").replaceChildren(...Object.entries(data.history || {}).map(([k, h]) => [Number(k.slice(1)), h]).sort((a, b) => b[0] - a[0]).slice(0, 10).map(([n, h]) => line("Раунд " + n + ": " + h.name)));
+  $("admin").hidden = !isAdmin();
+  $("login").hidden = isAdmin();
+  $("lock").textContent = locked ? "Открыть ставки" : "Закрыть ставки";
+  $("settle").disabled = !locked;
+  fill($("win"), cs.map(([id, c]) => [id, c.name]));
+  fill($("who"), [["*", "Всем игрокам"], ...Object.keys(data.players || {}).map(u => [u, nick(u) + " — " + coins(u)])]);
+}
+
+const run = async f => {try {await f();} catch (e) {say("Не получилось: " + e.message);}};
+
+if (firebaseConfig.apiKey === "ВСТАВИТЬ") {
+  $("round").textContent = "Сайт ещё не настроен: вставьте настройки Firebase в index.html.";
+} else {
+  firebase.initializeApp(firebaseConfig);
+  const auth = firebase.auth();
+  db = firebase.database();
+  let listening = false;
+  auth.onAuthStateChanged(user => {
+    if (!user) return run(() => auth.signInAnonymously());
+    me = user;
+    if (!listening) {
+      listening = true;
+      db.ref().on("value", s => {data = s.val() || {}; render();}, e => say("Нет доступа к базе: " + e.message));
+    }
+    render();
+  });
+
+  $("login").onclick = () => run(async () => {
+    const r = await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
+    if (r.user.email !== ADMIN) say("Этот аккаунт не ведущий.");
+  });
+  $("saveNick").onclick = () => run(async () => {
+    const name = $("nick").value.trim();
+    if (!name) return say("Введите имя.");
+    await db.ref("players/" + me.uid).set({name});
+    say("Имя сохранено.");
+  });
+  $("bet").onclick = () => run(async () => {
+    const amount = Math.floor(Number($("amt").value));
+    if (!(data.players && data.players[me.uid])) return say("Сначала сохраните имя.");
+    if (!(amount >= 1 && amount <= coins(me.uid))) return say("Ставка должна быть от 1 до " + coins(me.uid) + ".");
+    await db.ref("bets/" + me.uid).set({round: round(), color: sel, amount});
+    say("Ставка принята.");
+  });
+  $("add").onclick = () => run(async () => {
+    const name = $("cname").value.trim();
+    if (!name) return say("Введите название цвета.");
+    await db.ref("colors").push({name, hex: $("hex").value});
+    $("cname").value = "";
+  });
+  $("lock").onclick = () => run(() => db.ref("game/locked").set(!game().locked));
+  $("del").onclick = () => run(() => db.ref("game/hidden/" + $("win").value).set(true));
+  $("settle").onclick = () => run(async () => {
+    const id = $("win").value, c = colors().find(x => x[0] === id);
+    if (!c || !game().locked || !confirm("Победил «" + c[1].name + "»?")) return;
+    const n = round(), up = {"game/round": n + 1, "game/locked": false, bets: null};
+    up["history/r" + n] = {name: c[1].name};
+    for (const [u, b] of bets()) {
+      const left = coins(u) + (b.color === id ? b.amount : -b.amount);
+      up["coins/" + u] = left > 0 ? left : 100;
+    }
+    await db.ref().update(up);
+    say("Победил «" + c[1].name + "».");
+  });
+  $("grant").onclick = () => run(async () => {
+    const amount = Math.floor(Number($("give").value)), who = $("who").value;
+    if (!(amount >= 1)) return say("Введите число монет.");
+    const up = {};
+    for (const u of who === "*" ? Object.keys(data.players || {}) : [who]) up["coins/" + u] = coins(u) + amount;
+    await db.ref().update(up);
+    say("Монеты выданы.");
+  });
+}
+</script>
+</body>
+</html>
